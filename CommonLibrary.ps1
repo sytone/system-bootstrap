@@ -1,6 +1,6 @@
 # Common Library and variables.
 
-$version = "1.1.1"
+$version = "1.2.0"
 $bootstrapFolder = "$env:temp\system-bootstrap"
 
 $trueValues = @{
