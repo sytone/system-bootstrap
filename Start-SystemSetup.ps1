@@ -102,6 +102,46 @@ wi ""
 
 Write-FooterBlock
 #
+# ---------------------------------- [Migrate scriptsrepo to Scripts] ---------------------------------
+#
+Write-HeadingBlock -Message 'Migrate scriptsrepo to Scripts'
+
+$legacyPath = "$env:USERPROFILE\scriptsrepo"
+$targetPath = "$env:USERPROFILE\Scripts"
+
+# Case 1: Scripts is a junction pointing to scriptsrepo (current/old setup) — promote real dir
+if ((Test-Path $targetPath) -and (Get-Item $targetPath).LinkType -eq 'Junction') {
+    wi "Migrating: removing Scripts junction"
+    (Get-Item $targetPath).Delete()
+
+    wi "Migrating: renaming scriptsrepo -> Scripts"
+    Rename-Item -Path $legacyPath -NewName 'Scripts'
+
+    wi "Migrating: creating backward-compat junction scriptsrepo -> Scripts"
+    New-Item -ItemType Junction -Path $legacyPath -Target $targetPath | Out-Null
+
+    Set-EnvironmentVariable 'SYSTEM_SCRIPTS_ROOT' $targetPath
+    $env:SYSTEM_SCRIPTS_ROOT = $targetPath
+
+    wi "Migration complete: Scripts is now the real directory"
+}
+
+# Case 2: scriptsrepo exists as a real directory but Scripts doesn't (partial/old setup)
+if ((Test-Path $legacyPath) -and (Get-Item $legacyPath).LinkType -ne 'Junction' -and -not (Test-Path $targetPath)) {
+    wi "Migrating: renaming scriptsrepo -> Scripts"
+    Rename-Item -Path $legacyPath -NewName 'Scripts'
+
+    wi "Migrating: creating backward-compat junction scriptsrepo -> Scripts"
+    New-Item -ItemType Junction -Path $legacyPath -Target $targetPath | Out-Null
+
+    Set-EnvironmentVariable 'SYSTEM_SCRIPTS_ROOT' $targetPath
+    $env:SYSTEM_SCRIPTS_ROOT = $targetPath
+
+    wi "Migration complete: Scripts is now the real directory"
+}
+
+Write-FooterBlock
+#
 # ---------------------------------- [GIT Pre Setup] ---------------------------------
 #
 Write-HeadingBlock -Message 'Running GIT Pre Setup'
@@ -144,30 +184,26 @@ if ((Test-Path -Path $settings)) {
 
 Write-FooterBlock
 #
-# ---------------------------------- [Create Scripts Junction Point] ---------------------------------
+# ---------------------------------- [Create Scripts Backward-Compat Junction] ---------------------------------
 #
-Write-HeadingBlock -Message 'Create Scripts Junction Point'
+Write-HeadingBlock -Message 'Create Scripts Backward-Compat Junction'
 
-if (-not (Test-Path "$env:USERPROFILE\Scripts")) {
-    wi "Creating the '$env:USERPROFILE\Scripts' junction"
-    New-Item -ItemType Junction -Path "$env:USERPROFILE\Scripts" -Target "$env:SYSTEM_SCRIPTS_ROOT" -ErrorAction SilentlyContinue | Out-Null
+# Scripts is the real directory; ensure a scriptsrepo -> Scripts backward-compat junction exists.
+$legacyJunctionPath = "$env:USERPROFILE\scriptsrepo"
+$scriptsRealPath    = "$env:USERPROFILE\Scripts"
+
+if (-not (Test-Path $legacyJunctionPath)) {
+    wi "Creating backward-compat junction '$legacyJunctionPath' -> '$scriptsRealPath'"
+    New-Item -ItemType Junction -Path $legacyJunctionPath -Target $scriptsRealPath -ErrorAction SilentlyContinue | Out-Null
+} elseif ((Get-Item $legacyJunctionPath).LinkType -ne 'Junction') {
+    ww "'$legacyJunctionPath' exists but is not a junction — skipping backward-compat junction creation"
+} else {
+    wi "Backward-compat junction '$legacyJunctionPath' already exists"
 }
 
-$scriptProfilePath = get-item -Path "$env:USERPROFILE\Scripts" 
-
-if ($scriptProfilePath.LinkType -eq 'Junction' -and $scriptProfilePath.ResolvedTarget -eq "$env:SYSTEM_SCRIPTS_ROOT") {
-    wi "'$env:USERPROFILE\Scripts' is a Junction to '$env:SYSTEM_SCRIPTS_ROOT'"
-} else {
-    wi "Removing the '$env:USERPROFILE\Scripts' path"
-    Remove-Item -Path "$env:USERPROFILE\Scripts" -Force -Recurse -ErrorAction SilentlyContinue 
-    
-    wi "Recreating the '$env:USERPROFILE\Scripts' junction"
-    New-Item -ItemType Junction -Path "$env:USERPROFILE\Scripts" -Target "$env:SYSTEM_SCRIPTS_ROOT" -ErrorAction SilentlyContinue | Out-Null
-    
-    if (-not (Test-Path -Path "$env:USERPROFILE\Scripts\readme.md")) {
-        wi 'Issue with mapped scripts path, aborting' 1
-        return
-    }
+if (-not (Test-Path -Path "$scriptsRealPath\readme.md")) {
+    wi "Scripts directory validation failed: readme.md not found in '$scriptsRealPath', aborting"
+    return
 }
 
 Write-FooterBlock

@@ -37,7 +37,7 @@ if ($null -eq $env:SYSTEM_SHOW_LOG_PREAMBLE) {
 }
 
 if ($null -eq $env:SYSTEM_SCRIPTS_ROOT) {
-    Set-EnvironmentVariable 'SYSTEM_SCRIPTS_ROOT' "$($env:USERPROFILE)\scriptsrepo"
+    Set-EnvironmentVariable 'SYSTEM_SCRIPTS_ROOT' "$($env:USERPROFILE)\Scripts"
 }
 
 function Get-LoggingVerbose {
