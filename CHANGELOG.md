@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Migrate Legacy Environment Variables** section in `Start-SystemSetup.ps1`: detects whether
   `SYSTEM_SCRIPTS_ROOT` or `SIMPLESETTINGS_CONFIG_FILE` are set to the retired `scriptsrepo`
   path at the User or Machine scope and automatically updates them to the current `Scripts` path.
+  Uses `Join-Path` to build the updated value cleanly, avoiding any double-slash issues when the
+  value includes a sub-path (e.g. `scriptsrepo\systemconfiguration.json`). The check is purely
+  string-based so it works regardless of whether the target file/directory currently exists.
   This ensures existing installs are fully migrated even when the env vars were persisted before
   the symlink/junction change.
 

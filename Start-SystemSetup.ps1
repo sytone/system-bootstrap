@@ -156,7 +156,8 @@ foreach ($varName in @('SYSTEM_SCRIPTS_ROOT', 'SIMPLESETTINGS_CONFIG_FILE')) {
     foreach ($envTarget in @([System.EnvironmentVariableTarget]::User, [System.EnvironmentVariableTarget]::Machine)) {
         $currentValue = [System.Environment]::GetEnvironmentVariable($varName, $envTarget)
         if ($null -ne $currentValue -and $currentValue.ToLower().StartsWith($legacyEnvRoot.ToLower())) {
-            $updatedValue = $newEnvRoot + $currentValue.Substring($legacyEnvRoot.Length)
+            $relativePart = $currentValue.Substring($legacyEnvRoot.Length).TrimStart('\', '/')
+            $updatedValue = if ($relativePart -eq '') { $newEnvRoot } else { Join-Path $newEnvRoot $relativePart }
             try {
                 [System.Environment]::SetEnvironmentVariable($varName, $updatedValue, $envTarget)
                 [System.Environment]::SetEnvironmentVariable($varName, $updatedValue, [System.EnvironmentVariableTarget]::Process)
