@@ -20,7 +20,7 @@ senv 'SIMPLESETTINGS_CONFIG_FILE' "$env:SYSTEM_SCRIPTS_ROOT\systemconfiguration.
 # External GIT repo
 senv 'SYSTEM_GIT_ENABLED' 'TRUE'
 senv 'SYSTEM_GIT_REPO' "https://github.com/name/scripts"
-senv 'SYSTEM_SCRIPTS_ROOT' "$env:USERPROFILE\scriptsrepo"
+senv 'SYSTEM_SCRIPTS_ROOT' "$env:USERPROFILE\Scripts"
 senv 'SIMPLESETTINGS_CONFIG_FILE' "$env:SYSTEM_SCRIPTS_ROOT\systemconfiguration.json"
 
 senv 'SYSTEM_SKIP_WINGET_DSC' "TRUE"
@@ -51,7 +51,7 @@ Set-SimpleSetting -Section 'SystemSetup' -Name 'ScoopConfiguration' -DefaultValu
 
 Specifies the root directory for system scripts. If this is via OneDrive then it is the local path to your scripts directory. If scripts are coming from GIT then this is a local path the repo is cloned to.
 
-Default: `$($env:USERPROFILE)\scriptsrepo`
+Default: `$($env:USERPROFILE)\Scripts`
 
 Examples:
 
@@ -65,8 +65,8 @@ $env:SYSTEM_SCRIPTS_ROOT = "$($env:OneDriveConsumer)\scripts"
 $env:SYSTEM_SCRIPTS_ROOT = "$($env:OneDriveCommercial)\scripts"
 
 # GIT
-[System.Environment]::SetEnvironmentVariable('SYSTEM_SCRIPTS_ROOT', "$($env:USERPROFILE)\scriptsrepo", [System.EnvironmentVariableTarget]::User)
-$env:SYSTEM_SCRIPTS_ROOT = "$($env:USERPROFILE)\scriptsrepo"
+[System.Environment]::SetEnvironmentVariable('SYSTEM_SCRIPTS_ROOT', "$($env:USERPROFILE)\Scripts", [System.EnvironmentVariableTarget]::User)
+$env:SYSTEM_SCRIPTS_ROOT = "$($env:USERPROFILE)\Scripts"
 ```
 
 ### SYSTEM_LOGGING_LEVEL

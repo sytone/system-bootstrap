@@ -120,7 +120,7 @@ if ((Test-Path $targetPath) -and (Get-Item $targetPath).LinkType -eq 'Junction')
     wi "Migrating: creating backward-compat junction scriptsrepo -> Scripts"
     New-Item -ItemType Junction -Path $legacyPath -Target $targetPath | Out-Null
 
-    Set-EnvironmentVariable 'SYSTEM_SCRIPTS_ROOT' $targetPath
+    [System.Environment]::SetEnvironmentVariable('SYSTEM_SCRIPTS_ROOT', $targetPath, [System.EnvironmentVariableTarget]::User)
     $env:SYSTEM_SCRIPTS_ROOT = $targetPath
 
     wi "Migration complete: Scripts is now the real directory"
@@ -134,10 +134,60 @@ if ((Test-Path $legacyPath) -and (Get-Item $legacyPath).LinkType -ne 'Junction' 
     wi "Migrating: creating backward-compat junction scriptsrepo -> Scripts"
     New-Item -ItemType Junction -Path $legacyPath -Target $targetPath | Out-Null
 
-    Set-EnvironmentVariable 'SYSTEM_SCRIPTS_ROOT' $targetPath
+    [System.Environment]::SetEnvironmentVariable('SYSTEM_SCRIPTS_ROOT', $targetPath, [System.EnvironmentVariableTarget]::User)
     $env:SYSTEM_SCRIPTS_ROOT = $targetPath
 
     wi "Migration complete: Scripts is now the real directory"
+}
+
+Write-FooterBlock
+#
+# ---------------------------------- [Migrate Legacy Environment Variables] ---------------------------------
+#
+Write-HeadingBlock -Message 'Migrate Legacy Environment Variables'
+
+# Detect and update SYSTEM_SCRIPTS_ROOT and SIMPLESETTINGS_CONFIG_FILE if they still point to
+# the retired scriptsrepo path. Updates whichever scope (User or Machine) the variable was set in.
+$legacyEnvRoot        = "$env:USERPROFILE\scriptsrepo"
+$legacyEnvRootWithSep = $legacyEnvRoot + '\'
+$newEnvRoot           = "$env:USERPROFILE\Scripts"
+
+foreach ($varName in @('SYSTEM_SCRIPTS_ROOT', 'SIMPLESETTINGS_CONFIG_FILE')) {
+    $migrated = $false
+    foreach ($envTarget in @([System.EnvironmentVariableTarget]::User, [System.EnvironmentVariableTarget]::Machine)) {
+        $currentValue = [System.Environment]::GetEnvironmentVariable($varName, $envTarget)
+        if ($null -ne $currentValue) {
+            $lowerValue    = $currentValue.ToLower()
+            $isExactRoot   = $lowerValue -eq $legacyEnvRoot.ToLower()
+            $isUnderLegacy = $lowerValue.StartsWith($legacyEnvRootWithSep.ToLower())
+            if ($isExactRoot -or $isUnderLegacy) {
+                # Strip the legacy prefix (including its separator) to obtain the relative part.
+                # Using the separator-inclusive prefix avoids double-backslash in the rebuilt path.
+                $relativePart = if ($isUnderLegacy) { $currentValue.Substring($legacyEnvRootWithSep.Length) } else { '' }
+
+                # SIMPLESETTINGS_CONFIG_FILE must be a file path, not a directory.
+                # If the persisted value was just the directory root (no filename), fall back to
+                # the documented default filename so we never write a bare directory as a file path.
+                if ($relativePart -eq '' -and $varName -eq 'SIMPLESETTINGS_CONFIG_FILE') {
+                    $relativePart = 'systemconfiguration.json'
+                }
+
+                $updatedValue = if ($relativePart -eq '') { $newEnvRoot } else { Join-Path $newEnvRoot $relativePart }
+                try {
+                    [System.Environment]::SetEnvironmentVariable($varName, $updatedValue, $envTarget)
+                    [System.Environment]::SetEnvironmentVariable($varName, $updatedValue, [System.EnvironmentVariableTarget]::Process)
+                    wi "Migrated $varName at $envTarget scope: '$currentValue' -> '$updatedValue'"
+                    $migrated = $true
+                } catch {
+                    ww "Unable to update $varName at $envTarget scope: $_"
+                    ww "Administrator rights may be required to update Machine-level environment variables."
+                }
+            }
+        }
+    }
+    if (-not $migrated) {
+        wi "$varName does not need legacy path migration"
+    }
 }
 
 Write-FooterBlock
