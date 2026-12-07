@@ -104,6 +104,8 @@ failed steps. Each phase writes all final step records and `summary.json` under
 `%TEMP%\system-bootstrap\runs\<unique-run-id>`.
 The launcher and bootstrap also record their final child dispatch step; child
 failure codes are retained in those records and produce aggregate exit code 1.
+Within a phase, later steps consume earlier results from memory, not environment
+variables; full diagnostic details remain in the JSON logs.
 
 Complete bundles are staged and atomically published under
 `%TEMP%\system-bootstrap\versions\<commit-or-local-content-digest>`, with per-file

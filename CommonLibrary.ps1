@@ -797,6 +797,7 @@ function Start-StepExecution {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     Write-HeadingBlock -Message $Phase
     $results = @()
+    $bootstrapStepDetails = @{}
     $blocked = $false
     try {
         foreach ($step in $Steps) {
@@ -841,9 +842,8 @@ function Start-StepExecution {
                 Output      = @($output | Where-Object { -not ($_ -and $_.PSTypeNames -contains 'Bootstrap.StepResult') } | ForEach-Object { "$_" })
             }
             $results += $record
-            # Retain process-local step data for the Desktop bootstrap's Scoop inventory helpers.
-            $variable = "SYSTEM_STEP_$($step.id.ToUpperInvariant())"
-            [Environment]::SetEnvironmentVariable($variable, ($record.Details | ConvertTo-Json -Depth 20 -Compress), 'Process')
+            # Keep step data in this execution scope for later steps, without environment size limits.
+            $bootstrapStepDetails[$step.id] = $record.Details
             $stepTimer.Stop()
             Write-StepResult -StepName $step.name -Status $record.Status -Message $record.Message -StepNumber $number -TotalSteps $Steps.Count -Elapsed $stepTimer.Elapsed -FinalStatus
             if ($record.Message) {

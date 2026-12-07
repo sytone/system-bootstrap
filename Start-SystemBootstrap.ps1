@@ -77,7 +77,7 @@ try {
         #>
         [CmdletBinding()]
         param([string]$Name)
-        $scoopConfiguration = ($env:SYSTEM_STEP_GET_SCOOP_CONFIGURATION | ConvertFrom-Json)
+        $scoopConfiguration = $bootstrapStepDetails['get_scoop_configuration']
         return $scoopConfiguration.apps | Where-Object { $_.Name -eq $Name }
     }
 
@@ -94,10 +94,10 @@ try {
         #>
         [CmdletBinding()]
         param([string]$Name)
-        if (((Test-Path 'env:SYSTEM_STEP_GET_SCOOP_STATUS') -eq $false) -or ($null -eq $env:SYSTEM_STEP_GET_SCOOP_STATUS) -or ($env:SYSTEM_STEP_GET_SCOOP_STATUS -eq '')) {
+        $scoopStatus = $bootstrapStepDetails['get_scoop_status']
+        if ($null -eq $scoopStatus) {
             return
         }
-        $scoopStatus = ($env:SYSTEM_STEP_GET_SCOOP_STATUS | ConvertFrom-Json)
         $result = ''
         $app = $scoopStatus | Where-Object { $_.Name -eq $Name }
         if ($app) {
@@ -155,10 +155,10 @@ try {
         #>
         [CmdletBinding()]
         param([string]$Name)
-        if (((Test-Path 'env:SYSTEM_STEP_GET_SCOOP_STATUS') -eq $false) -or ($null -eq $env:SYSTEM_STEP_GET_SCOOP_STATUS) -or ($env:SYSTEM_STEP_GET_SCOOP_STATUS -eq '')) {
+        $scoopStatus = $bootstrapStepDetails['get_scoop_status']
+        if ($null -eq $scoopStatus) {
             return ''
         }
-        $scoopStatus = ($env:SYSTEM_STEP_GET_SCOOP_STATUS | ConvertFrom-Json)
         if (($scoopStatus | Where-Object { $_.Name -eq $Name })) {
             return $(($scoopStatus | Where-Object { $_.Name -eq $Name }).'Latest Version')
         }

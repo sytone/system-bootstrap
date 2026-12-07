@@ -216,6 +216,17 @@ Describe 'Bootstrap reliability regressions' {
     }
 
     Describe 'Typed results, exit codes and JSON logs' {
+        It 'retains large diagnostics and executes subsequent steps without environment variables' {
+            $step = New-BootstrapStep 'large_diagnostics' 'Large diagnostics' {
+                New-StepResult -Details ('x' * 100000)
+            }
+            $later = New-BootstrapStep 'later' 'Later step' { New-StepResult -Message 'continued' }
+            $result = Start-StepExecution @($step, $later) -LogDirectory $TestDrive
+            $result.ExitCode | Should -Be 0
+            $result.Steps[1].Message | Should -Be 'continued'
+            (Get-Content "$TestDrive\001-large_diagnostics.json" -Raw | ConvertFrom-Json).Details.Length | Should -Be 100000
+            [Environment]::GetEnvironmentVariable('SYSTEM_STEP_LARGE_DIAGNOSTICS', 'Process') | Should -BeNullOrEmpty
+        }
         It 'does not interpret incidental command output as the step result' {
             $step = New-BootstrapStep 'noise' 'Noise' {
                 'misleading output'
@@ -750,6 +761,44 @@ Describe 'Bootstrap reliability regressions' {
     }
 
     Describe 'Installer failures and bounded cleanup' {
+        It 'uses refreshed large Scoop inventory and status in the actual workflow' {
+            $script:exportCount = 0
+            $script:statusCount = 0
+            $script:orderedCalls = @()
+            Mock Write-Host {}
+            Mock Get-Command { [pscustomobject]@{ Name = 'scoop' } } -ParameterFilter { $Name -eq 'scoop' }
+            Mock Invoke-CheckedCommand {
+                param($FilePath, $ArgumentList)
+                $script:orderedCalls += "$FilePath $($ArgumentList -join ' ')"
+                switch ($ArgumentList[0]) {
+                    'export' {
+                        $script:exportCount++
+                        $apps = @(@{ Name = 'git'; Padding = ('x' * 40000) })
+                        if ($script:exportCount -gt 1) {
+                            $apps += @{ Name = 'gsudo' }
+                        }
+                        return (@{ apps = $apps } | ConvertTo-Json -Depth 5 -Compress)
+                    }
+                    'status' {
+                        $script:statusCount++
+                        if ($script:statusCount -gt 1) {
+                            return [pscustomobject]@{ Name = 'gsudo'; 'Latest Version' = 'next'; Padding = ('x' * 40000) }
+                        }
+                    }
+                    'update' { return ('x' * 40000) }
+                    'bucket' { return [pscustomobject]@{ Name = 'main' }, [pscustomobject]@{ Name = 'extras' } }
+                    'install' { throw 'Refreshed inventory should prevent reinstalling gsudo' }
+                }
+            }
+            $workflow = @(Get-TestBootstrapWorkflow)
+            $gsudoIndex = [array]::IndexOf(@($workflow.id), 'check_gsudo')
+            $gsudoIndex | Should -BeGreaterThan 0
+            $result = Start-StepExecution $workflow[0..$gsudoIndex] -LogDirectory $TestDrive
+            $result.ExitCode | Should -Be 0
+            $script:exportCount | Should -Be 2
+            $script:statusCount | Should -Be 2
+            $script:orderedCalls | Should -Contain 'scoop update gsudo'
+        }
         It 'installs fresh Git before Scoop update/status in the actual ordered workflow' {
             $script:freshGitInstalled = $false
             $script:orderedCalls = @()
