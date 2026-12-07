@@ -1,325 +1,319 @@
 #Requires -PSEdition Desktop
-# This is run in powershell. It sets up all the 
-# installers and gets git and pwsh running and then
-# the other installers can run.
+<#
+.SYNOPSIS
+Prepares package managers and PowerShell 7, then optionally dispatches setup.
+.DESCRIPTION
+Run in Windows PowerShell Desktop. Configuration and prerequisites are validated
+before acquiring the apply lock. Each bounded action returns a checked result;
+a failed action blocks all later actions instead of continuing partial setup.
+.PARAMETER ConfigurationPath
+Existing SystemSetup JSON file. Defaults to SIMPLESETTINGS_CONFIG_FILE.
+.PARAMETER ScriptsRoot
+Absolute scripts root. Defaults to SYSTEM_SCRIPTS_ROOT or USERPROFILE\Scripts.
+.PARAMETER NonInteractive
+Never prompt. Setup dispatch requires SYSTEM_AUTO_RUN_SETUP=TRUE.
+.PARAMETER Preflight
+Return only read-only JSON; no installation, lock, logs or environment writes.
+.EXAMPLE
+powershell.exe -NoProfile -File .\Start-SystemBootstrap.ps1 -Preflight -NonInteractive
+.NOTES
+Default console output shows phase, numbered outcomes, elapsed time and summary.
+Use -Verbose or SYSTEM_LOGGING_LEVEL=VERBOSE for captured diagnostics.
+Exit codes: 0 success/skipped, 1 execution failure, 2 validation/preflight/lock failure.
+#>
+[CmdletBinding()]
+param(
+    [string]$ConfigurationPath = $env:SIMPLESETTINGS_CONFIG_FILE,
+    [string]$ScriptsRoot = $env:SYSTEM_SCRIPTS_ROOT,
+    [switch]$NonInteractive,
+    [switch]$Preflight
+)
 
 . $PSScriptRoot\CommonLibrary.ps1
-
-# This should always be 100% idempotent.
-function Get-ScoopApp($Name) {
-    $scoopConfiguration = ($env:SYSTEM_STEP_GET_SCOOP_CONFIGURATION | ConvertFrom-Json)
-    return $scoopConfiguration.apps | Where-Object { $_.Name -eq $Name }
+$ErrorActionPreference = 'Stop'
+$applyLock = $null
+if (Get-LoggingVerbose) {
+    $VerbosePreference = 'Continue'
 }
-
-function Update-ScoopApp($Name) {
-    $result = "";
-    if (((Test-Path 'env:SYSTEM_STEP_GET_SCOOP_STATUS') -eq $false) -or ($null -eq $env:SYSTEM_STEP_GET_SCOOP_STATUS) -or ($env:SYSTEM_STEP_GET_SCOOP_STATUS -eq '')) {
-        return
+try {
+    $configuration = Get-BootstrapConfiguration -ConfigurationPath $ConfigurationPath -ScriptsRoot $ScriptsRoot -NonInteractive:$NonInteractive
+    $plan = Get-BootstrapPlan -Configuration $configuration -Phase Bootstrap
+    if ($Preflight) {
+        $plan | ConvertTo-Json -Depth 20
+        exit $(if ($plan.Ready) {
+                0
+            } else {
+                2
+            })
     }
-    $scoopStatus = ($env:SYSTEM_STEP_GET_SCOOP_STATUS | ConvertFrom-Json)
-    if (($scoopStatus | Where-Object { $_.Name -eq $Name })) { 
-        $result += "Updating $Name to: '$(($scoopStatus | Where-Object {$_.Name -eq $Name}).'Latest Version')'`n"
-        $command = "scoop update $Name *>&1"
-        $result += Invoke-Expression $command
-        $result += $updateOutput
+    if (-not $plan.Ready) {
+        throw ($plan.Errors -join '; ')
     }
-    return $result
-}
-
-function Install-ScoopApp($Name) {
-    $command = "scoop install $Name *>&1"
-    $result = Invoke-Expression $command
-    return $result
-}
-
-function Get-ScoopAppVersion($Name) {
-    $scoopVersions = scoop list
-    if (($scoopVersions | Where-Object { $_.Name -eq $Name })) { 
-        return $(($scoopVersions | Where-Object { $_.Name -eq $Name }).Version)
+    $applyLock = Enter-BootstrapLock
+    $logDirectory = New-BootstrapLogDirectory -Phase bootstrap
+    $env:SYSTEM_SCRIPTS_ROOT = $configuration.Root
+    $env:SIMPLESETTINGS_CONFIG_FILE = $configuration.ConfigurationPath
+} catch {
+    Write-Error $_ -ErrorAction Continue
+    if ($applyLock) {
+        $applyLock.Dispose()
     }
+    exit 2
 }
 
-function Get-ScoopAppLatestVersion($Name) {
-    if (((Test-Path 'env:SYSTEM_STEP_GET_SCOOP_STATUS') -eq $false) -or ($null -eq $env:SYSTEM_STEP_GET_SCOOP_STATUS) -or ($env:SYSTEM_STEP_GET_SCOOP_STATUS -eq '')) {
+try {
+
+    # These helpers consume the inventory captured by earlier steps in this process.
+    function Get-ScoopApp {
+        <#
+        .SYNOPSIS
+        Finds an exact app in the current bootstrap's captured Scoop inventory.
+        .PARAMETER Name
+        Exact Scoop application name.
+        .EXAMPLE
+        Get-ScoopApp -Name git
+        .OUTPUTS
+        Scoop inventory app object, or no output if absent.
+        #>
+        [CmdletBinding()]
+        param([string]$Name)
+        $scoopConfiguration = ($env:SYSTEM_STEP_GET_SCOOP_CONFIGURATION | ConvertFrom-Json)
+        return $scoopConfiguration.apps | Where-Object { $_.Name -eq $Name }
+    }
+
+    function Update-ScoopApp {
+        <#
+        .SYNOPSIS
+        Updates an app only when the captured Scoop status reports an update.
+        .PARAMETER Name
+        Exact Scoop application name.
+        .EXAMPLE
+        Update-ScoopApp -Name git
+        .OUTPUTS
+        Captured update diagnostics, or an empty string if no update is reported.
+        #>
+        [CmdletBinding()]
+        param([string]$Name)
+        if (((Test-Path 'env:SYSTEM_STEP_GET_SCOOP_STATUS') -eq $false) -or ($null -eq $env:SYSTEM_STEP_GET_SCOOP_STATUS) -or ($env:SYSTEM_STEP_GET_SCOOP_STATUS -eq '')) {
+            return
+        }
+        $scoopStatus = ($env:SYSTEM_STEP_GET_SCOOP_STATUS | ConvertFrom-Json)
+        $result = ''
+        $app = $scoopStatus | Where-Object { $_.Name -eq $Name }
+        if ($app) {
+            Write-Verbose "Updating $Name to '$($app.'Latest Version')'"
+            $result += Invoke-CheckedCommand scoop @('update', $Name)
+        }
+        return $result
+    }
+
+    function Install-ScoopApp {
+        <#
+        .SYNOPSIS
+        Installs an exact Scoop application and returns checked diagnostics.
+        .PARAMETER Name
+        Exact Scoop application name.
+        .EXAMPLE
+        Install-ScoopApp -Name git
+        .OUTPUTS
+        Captured command output.
+        #>
+        [CmdletBinding()]
+        param([string]$Name)
+        Invoke-CheckedCommand scoop @('install', $Name)
+    }
+
+    function Get-ScoopAppVersion {
+        <#
+        .SYNOPSIS
+        Returns an exact app's installed version from Scoop's structured list.
+        .PARAMETER Name
+        Exact Scoop application name.
+        .EXAMPLE
+        Get-ScoopAppVersion -Name pwsh
+        .OUTPUTS
+        Version value, or no output if absent.
+        #>
+        [CmdletBinding()]
+        param([string]$Name)
+        $scoopVersions = Invoke-CheckedCommand scoop @('list')
+        if (($scoopVersions | Where-Object { $_.Name -eq $Name })) {
+            return $(($scoopVersions | Where-Object { $_.Name -eq $Name }).Version)
+        }
+    }
+
+    function Get-ScoopAppLatestVersion {
+        <#
+        .SYNOPSIS
+        Returns an app's pending version from this bootstrap's captured status.
+        .PARAMETER Name
+        Exact Scoop application name.
+        .EXAMPLE
+        Get-ScoopAppLatestVersion -Name pwsh
+        .OUTPUTS
+        Latest version value, or an empty string when no update is reported.
+        #>
+        [CmdletBinding()]
+        param([string]$Name)
+        if (((Test-Path 'env:SYSTEM_STEP_GET_SCOOP_STATUS') -eq $false) -or ($null -eq $env:SYSTEM_STEP_GET_SCOOP_STATUS) -or ($env:SYSTEM_STEP_GET_SCOOP_STATUS -eq '')) {
+            return ''
+        }
+        $scoopStatus = ($env:SYSTEM_STEP_GET_SCOOP_STATUS | ConvertFrom-Json)
+        if (($scoopStatus | Where-Object { $_.Name -eq $Name })) {
+            return $(($scoopStatus | Where-Object { $_.Name -eq $Name }).'Latest Version')
+        }
+
         return ''
     }
-    $scoopStatus = ($env:SYSTEM_STEP_GET_SCOOP_STATUS | ConvertFrom-Json)
-    if (($scoopStatus | Where-Object { $_.Name -eq $Name })) { 
-        return $(($scoopStatus | Where-Object { $_.Name -eq $Name }).'Latest Version')
+
+    Write-Verbose "Scripts root: $env:SYSTEM_SCRIPTS_ROOT"
+    Write-Verbose "Configuration: $env:SIMPLESETTINGS_CONFIG_FILE"
+    Write-Verbose "Auto setup: $($configuration.Flags.SYSTEM_AUTO_RUN_SETUP); skip DSC: $($configuration.Flags.SYSTEM_SKIP_WINGET_DSC)"
+
+    $currentExecutionPolicy = Get-ExecutionPolicy
+
+    if ($currentExecutionPolicy -in @('Restricted', 'AllSigned')) {
+        throw "Execution policy '$currentExecutionPolicy' prevents unsigned bootstrap scripts. Choose an appropriate process policy explicitly."
     }
+    $steps = @()
 
-    return ''
-}
-
-#
-# ---------------------------------- [Log Environment Configuration] ---------------------------------
-#
-Write-HeadingBlock -Message 'Environment Configuration Used'
-
-wi "        SYSTEM_SCRIPTS_ROOT: '$env:SYSTEM_SCRIPTS_ROOT'"
-wi "       SYSTEM_LOGGING_LEVEL: '$env:SYSTEM_LOGGING_LEVEL'"
-wi "      SYSTEM_AUTO_RUN_SETUP: '$env:SYSTEM_AUTO_RUN_SETUP'"
-wi "     SYSTEM_SKIP_WINGET_DSC: '$env:SYSTEM_SKIP_WINGET_DSC'"
-wi " SIMPLESETTINGS_CONFIG_FILE: '$env:SIMPLESETTINGS_CONFIG_FILE'"
-wi "                USERPROFILE: '$env:USERPROFILE'"
-wi ""
-
-wi "Starting minimal boostrap to get the system to a point where full installation scripts can run."
-
-$currentExecutionPolicy = Get-ExecutionPolicy
-
-if ($currentExecutionPolicy -ne 'Unrestricted') {
-    ww "Please set execution policy to 'Unrestricted' in a admin instance of PowerShell, it is currently set to '$currentExecutionPolicy'."
-    ww "Set-ExecutionPolicy -ExecutionPolicy Unrestricted"
-    exit 1
-}
-wi ""
-
-$steps = @()
-
-# Install Scoop
-$steps += [pscustomobject]@{
-    id            = 'install_scoop'
-    name          = 'Install Scoop'
-    description   = 'Installs Scoop and the required packages.'
-    passed        = $false
-    details       = $null
-    errorAction   = {
-        Write-Host 'Unable to install scoop.'
-    }
-    detailsAction = {}
-    script        = {
+    $steps += New-BootstrapStep 'install_scoop' 'Install Scoop' {
         if ($null -eq (Get-Command -Name scoop -ErrorAction SilentlyContinue)) {
-            Invoke-Expression (New-Object System.Net.WebClient).DownloadString('https://get.scoop.sh')
-            return $true, "Scoop installed", $null
+            $installer = (Invoke-WebRequest -Uri 'https://get.scoop.sh' -UseBasicParsing -ErrorAction Stop).Content
+            $global:LASTEXITCODE = 0
+            # Keep shim host diagnostics in the step log, not the default console.
+            & ([scriptblock]::Create($installer)) 6>&1
+            if ($LASTEXITCODE -ne 0) {
+                throw "Scoop installer exited with code $LASTEXITCODE."
+            }
+            if (-not (Get-Command scoop -ErrorAction SilentlyContinue)) {
+                throw 'Scoop installer completed without an available scoop command.'
+            }
+            New-StepResult -Message 'Scoop installed'
         } else {
-            return $true, "Scoop already installed", $null
+            New-StepResult -Status Skipped -Message 'Scoop already installed'
         }
     }
-}
 
-# Update Scoop
-$updateScoopStep += [pscustomobject]@{
-    id            = 'update_scoop'
-    name          = 'Update Scoop'
-    description   = 'Updates Scoop.'
-    passed        = $false
-    details       = $null
-    errorAction   = {
-        Write-Host 'Unable to update scoop.'
+    $updateScoopStep = New-BootstrapStep 'update_scoop' 'Update Scoop' {
+        $output = Invoke-CheckedCommand scoop @('update')
+        New-StepResult -Message 'Scoop updated' -Details $output
     }
-    detailsAction = {}
-    script        = {
-        scoop update *> $null
-        return $true, "Scoop updated", $null
+
+    $getScoopConfigurationStep = New-BootstrapStep 'get_scoop_configuration' 'Get Scoop configuration' {
+        $scoopConfiguration = (Invoke-CheckedCommand scoop @('export') | ConvertFrom-Json -ErrorAction Stop)
+        New-StepResult -Message 'Scoop configuration retrieved' -Details $scoopConfiguration
     }
-}
 
-$steps += $updateScoopStep
+    $steps += $getScoopConfigurationStep
 
-
-# Get Scoop Configuration
-$getScoopConfigurationStep = [pscustomobject]@{
-    id            = 'get_scoop_configuration'
-    name          = 'Get Scoop Configuration'
-    description   = 'Gets the scoop configuration.'
-    passed        = $false
-    details       = $null
-    errorAction   = {
-        Write-Host 'Unable to get scoop configuration.'
+    $getScoopStatusStep = New-BootstrapStep 'get_scoop_status' 'Get Scoop status' {
+        $scoopStatus = Invoke-CheckedCommand scoop @('status', '--local')
+        New-StepResult -Message 'Scoop status retrieved' -Details $scoopStatus
     }
-    detailsAction = {}
-    script        = {
-        $scoopConfiguration = (scoop export | ConvertFrom-Json)
-        return $true, "Scoop configuration retrieved", $scoopConfiguration
-    }
-}
 
-$steps += $getScoopConfigurationStep
-
-# Get Scoop Status
-$getScoopStatusStep += [pscustomobject]@{
-    id            = 'get_scoop_status'
-    name          = 'Get Scoop Status'
-    description   = 'Gets the scoop status.'
-    passed        = $false
-    details       = $null
-    errorAction   = {
-        Write-Host 'Unable to get scoop status.'
-    }
-    detailsAction = {}
-    script        = {
-        $scoopStatus = (scoop status --local)
-        return $true, "Scoop status retrieved", $scoopStatus
-    }
-}
-
-$steps += $getScoopStatusStep
-
-
-# Check for GIT and install if missing.
-$steps += [pscustomobject]@{
-    id            = 'check_git'
-    name          = 'Check for GIT'
-    description   = 'Checks for GIT and installs it if missing.'
-    passed        = $false
-    details       = $null
-    errorAction   = {
-        'Unable to check for GIT.'
-        (Get-ChildItem function: | Where-Object { $_.Name -eq "Update-ScoopApp" } | ConvertTo-Json -Depth 1)
-        # Write-Host $(Get-Command Update-ScoopApp -ErrorAction SilentlyContinue | ConvertTo-Json -Depth 10)
-        # Update-ScoopApp -Name 'git'
-    }
-    detailsAction = {}
-    script        = {
+    # Fresh Scoop cannot update itself or report status without Git. Export is
+    # safe first and supplies the inventory used by Get-ScoopApp below.
+    $steps += New-BootstrapStep 'check_git' 'Check for Git' {
         if ($null -eq (Get-ScoopApp -Name 'git')) {
             $result = Install-ScoopApp -Name 'git'
-            return $true, "GIT installed", @((scoop info git).Version, $result)
+            New-StepResult -Message 'Git installed' -Details $result
         } else {
+            New-StepResult -Status Skipped -Message 'Git already installed; updates checked after Scoop refresh'
+        }
+    }
+
+    $steps += $updateScoopStep
+    $steps += $getScoopStatusStep
+
+    # Keep the existing managed Git upgrade policy, using this run's fresh
+    # status rather than stale process-local status from a previous execution.
+    $steps += New-BootstrapStep 'update_git' 'Update managed Git' {
+        if (Get-ScoopAppLatestVersion -Name 'git') {
             $result = Update-ScoopApp -Name 'git'
-            return $true, "GIT already installed", @((scoop info git).Version, $result)
+            New-StepResult -Message 'Git updated' -Details $result
+        } else {
+            New-StepResult -Status Skipped -Message 'Git up to date'
         }
     }
-}
 
-# Set default git configuration
-$steps += [pscustomobject]@{
-    id            = 'set_git_config'
-    name          = 'Set GIT Configuration'
-    description   = 'Sets the GIT configuration.'
-    passed        = $false
-    details       = $null
-    errorAction   = {
-        Write-Host 'Unable to set GIT configuration.'
+    $steps += New-BootstrapStep 'set_git_config' 'Set Git configuration' {
+        Invoke-CheckedCommand git @('config', '--global', 'credential.helper', 'manager')
+        Invoke-CheckedCommand git @('config', '--global', 'credential.helperselector.selected', 'manager')
+        New-StepResult -Message 'Git configuration set'
     }
-    detailsAction = {}
-    script        = {
-        git config --global credential.helper manager
-        git config --global credential.helperselector.selected manager
-        return $true, "GIT configuration set", $null
-        # git config --system credential.helper "!`"$((scoop info git -v).Installed.Replace("\","/"))/mingw64/bin/git-credential-manager.exe`""
 
-    }
-}
+    $steps += New-BootstrapStep 'add_scoop_buckets' 'Add Scoop buckets' {
+        $buckets = @('main', 'extras')
 
-# Add the scoop buckets
-$steps += [pscustomobject]@{
-    id            = 'add_scoop_buckets'
-    name          = 'Add SCOOP Buckets'
-    description   = 'Adds the SCOOP buckets.'
-    passed        = $false
-    details       = $null
-    errorAction   = {
-        Write-Host 'Unable to add SCOOP buckets.'
-    }
-    detailsAction = {}
-    script        = {
-        $buckets = @('main', 'extra')
-
-        # if ((Get-Command 'git' -ErrorAction SilentlyContinue)) {
-        #     git config --global --add safe.directory "$ENV:USERPROFILE/scoop/buckets/extras".Replace('\', '/')
-        #     git config --global --add safe.directory "$ENV:USERPROFILE/scoop/buckets/main".Replace('\', '/')
-        # }        
-        foreach ($bucket in $buckets) { 
-            if (-not (scoop bucket list).Name -contains $bucket) {
-                scoop bucket add $bucket
+        $installedBuckets = @((Invoke-CheckedCommand scoop @('bucket', 'list')).Name)
+        foreach ($bucket in $buckets) {
+            if ($installedBuckets -notcontains $bucket) {
+                Invoke-CheckedCommand scoop @('bucket', 'add', $bucket)
+                $installedBuckets += $bucket
             }
+
         }
-
-        return $true, "SCOOP buckets added ($($buckets -join ','))", $buckets
+        New-StepResult -Message "Scoop buckets checked ($($buckets -join ', '))" -Details $buckets
     }
-}
 
-# Run Scoop updates and get status/config again.
-$steps += $updateScoopStep
-$steps += $getScoopConfigurationStep
-$steps += $getScoopStatusStep
+    # Run Scoop updates and get status/config again.
+    $steps += $updateScoopStep
+    $steps += $getScoopConfigurationStep
+    $steps += $getScoopStatusStep
 
-# Check for GSUDO and install if missing.
-$steps += [pscustomobject]@{
-    id            = 'check_gsudo'
-    name          = 'Check for gsudo'
-    description   = 'Checks for gsudo and installs it if missing.'
-    passed        = $false
-    details       = $null
-    errorAction   = {
-        Write-Host 'Unable to check for gsudo.'
-    }
-    detailsAction = {}
-    script        = {
+    $steps += New-BootstrapStep 'check_gsudo' 'Check for gsudo' {
         if ($null -eq (Get-ScoopApp -Name 'gsudo')) {
             $result = Install-ScoopApp -Name 'gsudo'
-            return $true, "gsudo installed", @((scoop info gsudo).Version, $result)
+            New-StepResult -Message 'gsudo installed' -Details $result
         } else {
             $result = Update-ScoopApp -Name 'gsudo'
-            return $true, "gsudo already installed", @((scoop info gsudo).Version, $result)
+            New-StepResult -Message 'gsudo already installed' -Details $result
         }
     }
-}
 
-# check for powershell core and install if missing or update if out of date.
-$steps += [pscustomobject]@{
-    id            = 'check_pwsh'
-    name          = 'Check for PowerShell Core'
-    description   = 'Checks for PowerShell Core and installs it if missing.'
-    passed        = $false
-    details       = $null
-    errorAction   = {
-        Write-Host 'Unable to check for PowerShell Core.'
-    }
-    detailsAction = {}
-    script        = {
+    $steps += New-BootstrapStep 'check_pwsh' 'Check for PowerShell Core' {
         $runningInPowerShell = $host.Version.Major -le 5
         if ($runningInPowerShell) {
 
             if ($null -eq (Get-ScoopApp -Name 'pwsh')) {
                 $result = Install-ScoopApp -Name 'pwsh'
-                return $true, "PowerShell Core installed", @((scoop info pwsh).Version, $result)
+                New-StepResult -Message 'PowerShell Core installed' -Details $result
             } else {
                 $updateVersion = Get-ScoopAppLatestVersion -Name 'pwsh'
                 if ($updateVersion -ne '') {
+                    if ($NonInteractive -and @(Get-Process -Name pwsh -ErrorAction SilentlyContinue).Count) {
+                        return (New-StepResult -Status Skipped -Message 'PowerShell update skipped: active pwsh process (no unattended wait)')
+                    }
                     $retryCount = 0
                     $attemptInstall = $true
                     while ((Get-Process -Name pwsh -ErrorAction SilentlyContinue).count -gt 0) {
-                        if($retryCount -gt 5) {
-                            # Skip PWSH update if process is still running after 5 checks.
-                            $attemptInstall  = $false
+                        if ($retryCount -gt 5) {
+                            # Keep the existing bounded wait; never stop another user's process.
+                            $attemptInstall = $false
                             break
                         }
-                        Write-StepResult -StepName $step.name -Status "Waiting for PWSH process to stop ($retryCount)"
+                        Write-Verbose "Waiting for PowerShell process to stop ($retryCount/6)"
                         Start-Sleep -Seconds 5
                         $retryCount++
                     }
-                    if($attemptInstall) {
+                    if ($attemptInstall) {
                         $result = Update-ScoopApp -Name 'pwsh'
-                        return $true, "PowerShell Core updated", @((scoop info pwsh).Version, $result)
+                        return (New-StepResult -Message 'PowerShell Core updated' -Details $result)
                     } else {
-                        # Not a failure but notify user.
-                        return $true, "PowerShell Core Update Skipped", (scoop info pwsh).Version
+                        return (New-StepResult -Status Skipped -Message 'PowerShell Core update skipped: process still running')
 
                     }
                 }
-                return $true, "PowerShell Core up to date", (scoop info pwsh).Version
+                New-StepResult -Status Skipped -Message 'PowerShell Core up to date'
             }
         } else {
-            return $false, "Failed, run in PowerShell Desktop not PowerShell Core", "You are running this in PowerShell Core (pwsh) please run this in Windows Powershell so PowerShell Core can be installed."
-        } 
+            New-StepResult -Status Failed -Message 'Run bootstrap in Windows PowerShell Desktop, not PowerShell Core.' -ExitCode 1
+        }
     }
-}
 
-# Check for WinGet and install if missing.
-$steps += [pscustomobject]@{
-    id            = 'check_winget'
-    name          = 'Check for WinGet'
-    description   = 'Checks for WinGet and installs it if missing.'
-    passed        = $false
-    details       = $null
-    errorAction   = {
-        Write-Host 'Unable to check for WinGet.'
-    }
-    detailsAction = {}
-    script        = {
-        if ($null -eq (Get-PackageProvider -Name Nuget)) {
+    $steps += New-BootstrapStep 'check_winget' 'Check for WinGet' {
+        if ($null -eq (Get-PackageProvider -Name Nuget -ErrorAction SilentlyContinue)) {
             Install-PackageProvider -Name NuGet -Force -Scope CurrentUser -Confirm:$false
         }
 
@@ -328,118 +322,110 @@ $steps += [pscustomobject]@{
         }
 
         $pwsh7Cmd = Get-Command 'pwsh.exe' -ErrorAction SilentlyContinue
-        $pwsh7Exe = $pwsh7Cmd.Path   
+        $pwsh7Exe = $pwsh7Cmd.Path
 
-        Write-StepResult -StepName 'Check for WinGet' -Status 'Checking: Microsoft.WinGet.Client'
-        $clientResult = & $pwsh7Exe -ExecutionPolicy Bypass -NoProfile -NoLogo -NonInteractive -Command "if (`$null -eq (Get-Module -Name 'Microsoft.WinGet.Client' -All -ListAvailable)) { Install-Module Microsoft.WinGet.Client -Scope CurrentUser -Force }"
-        Write-StepResult -StepName 'Check for WinGet' -Status 'Checking: Microsoft.WinGet.Configuration'
-        $configurationResult = & $pwsh7Exe -ExecutionPolicy Bypass -NoProfile -NoLogo -NonInteractive -Command "if (`$null -eq (Get-Module -Name 'Microsoft.WinGet.Configuration' -All -ListAvailable)) { Install-Module Microsoft.WinGet.Configuration -Scope CurrentUser -Force }"
-        Write-StepResult -StepName 'Check for WinGet' -Status 'Checking: Repair-WinGetPackageManager'
-        $repairWinGetPackageManagerResult = & $pwsh7Exe -ExecutionPolicy Bypass -NoProfile -NoLogo -NonInteractive -Command 'Repair-WinGetPackageManager -Latest -Force'
-        return $true, "WinGet Updated", @($clientResult, $configurationResult, $repairWinGetPackageManagerResult)
-
-    }
+        Write-Verbose 'Checking Microsoft.WinGet.Client'
+        $clientCommand = @'
+$ErrorActionPreference = 'Stop'
+if ($null -eq (Get-Module -Name 'Microsoft.WinGet.Client' -All -ListAvailable)) {
+    Install-Module Microsoft.WinGet.Client -Scope CurrentUser -Force
 }
+'@
+        $clientResult = Invoke-CheckedCommand $pwsh7Exe @(
+            '-ExecutionPolicy', 'Bypass', '-NoProfile', '-NoLogo', '-NonInteractive',
+            '-Command', $clientCommand
+        )
+        Write-Verbose 'Checking Microsoft.WinGet.Configuration'
+        $configurationCommand = @'
+$ErrorActionPreference = 'Stop'
+if ($null -eq (Get-Module -Name 'Microsoft.WinGet.Configuration' -All -ListAvailable)) {
+    Install-Module Microsoft.WinGet.Configuration -Scope CurrentUser -Force
+}
+'@
+        $configurationResult = Invoke-CheckedCommand $pwsh7Exe @(
+            '-ExecutionPolicy', 'Bypass', '-NoProfile', '-NoLogo', '-NonInteractive',
+            '-Command', $configurationCommand
+        )
+        Write-Verbose 'Checking Repair-WinGetPackageManager'
+        $repairWinGetPackageManagerResult = Invoke-CheckedCommand $pwsh7Exe @(
+            '-ExecutionPolicy', 'Bypass', '-NoProfile', '-NoLogo', '-NonInteractive',
+            '-Command', "`$ErrorActionPreference = 'Stop'; Repair-WinGetPackageManager -Latest -Force"
+        )
+        New-StepResult -Message 'WinGet updated' -Details @($clientResult, $configurationResult, $repairWinGetPackageManagerResult)
 
-# Configure DSC if enabled
-$steps += [pscustomobject]@{
-    id            = 'configure_dsc'
-    name          = 'Configure DSC'
-    description   = 'Configures the DSC.'
-    passed        = $false
-    details       = $null
-    errorAction   = {
-        Write-Host 'Unable to configure DSC.'
     }
-    detailsAction = {}
-    script        = {
-        if ($null -eq $env:SYSTEM_SKIP_WINGET_DSC -or -not $trueValues.ContainsKey($($env:SYSTEM_SKIP_WINGET_DSC).ToUpper())) {
+
+    $steps += New-BootstrapStep 'configure_dsc' 'Configure DSC' {
+        if (-not $configuration.Flags.SYSTEM_SKIP_WINGET_DSC) {
             $baseSystemDscFile = Resolve-Path $PSScriptRoot/basesystem.dsc.yaml
-            gsudo winget configure -f $baseSystemDscFile --accept-configuration-agreements
-            return $true, "DSC configured", $null
+            Invoke-CheckedCommand gsudo @('winget', 'configure', '-f', $baseSystemDscFile.Path, '--accept-configuration-agreements', '--disable-interactivity')
+            New-StepResult -Message 'DSC configured'
         } else {
-            return $true, "DSC skipped", $null
+            New-StepResult -Status Skipped -Message 'DSC skipped'
         }
     }
-}
 
-# Check and install required modules
-$steps += [pscustomobject]@{
-    id            = 'check_required_modules'
-    name          = 'Check for Required Modules'
-    description   = 'Checks for required modules and installs them if missing.'
-    passed        = $false
-    details       = $null
-    errorAction   = {
-        Write-Host 'Unable to check for required modules.'
-    }
-    detailsAction = {}
-    script        = {
+    $steps += New-BootstrapStep 'check_required_modules' 'Check required modules' {
         $expectedPowerShellModules = @(
             'poshlog',
             'Microsoft.PowerShell.ConsoleGuiTools',
             'SimpleSettings'
         )
         $pwsh7Cmd = Get-Command 'pwsh.exe' -ErrorAction SilentlyContinue
-        $pwsh7Exe = $pwsh7Cmd.Path   
+        $pwsh7Exe = $pwsh7Cmd.Path
         $installCommands = @()
 
         foreach ($moduleName in $expectedPowerShellModules) {
-            Write-StepResult -StepName 'Check for Required Modules' -Status "Checking: $moduleName"
-            $installCommand = "if (`$null -eq (Get-Module -Name '$moduleName' -All -ListAvailable)) { Install-Module $moduleName -Scope CurrentUser -Force } else { Write-Host 'Module $moduleName is installed.' }"
-            $installCommands += $installCommand
-            & $pwsh7Exe -ExecutionPolicy Bypass -NoProfile -NoLogo -NonInteractive -Command "& { $installCommand }"
-        }
-        return $true, "Required modules installed", @($expectedPowerShellModules, $installCommands)
-    }
-}
-
-$stepsOutcome = Start-StepExecution $steps
-
-foreach ($step in $steps) {
-    $step | ConvertTo-Json | Set-Content -Path "$PSScriptRoot\Logs\$($step.id).json"
-}
-
-if ($stepsOutcome.FailedSteps -gt 0) {
-    Write-HeadingBlock -Message "One or more steps failed"
-
-    foreach ($step in $steps) {
-        if (!$step.passed) {
-            Write-HeadingBlock -Message "$($step.name) failed."
-            Write-Host "Details: $($step.details)"
-            Write-Host "Output Variable: $($step.OutputVariable)"
-            Write-Host "Verbose Output: $($step.VerboseOutput)"
-            Write-Host "Error Output: $($step.ErrorsOutput)"
-        }
-    }
-    
-    exit 1
-}
-
-$pwsh7Cmd = Get-Command 'pwsh.exe' -ErrorAction SilentlyContinue
-$pwsh7Exe = $pwsh7Cmd.Path   
-
-# ---------------------------------------- [Notifiy user to run next step] -----------------------------------------
-Write-HeadingBlock -Message 'Notifiy user to run next step'
-wi " "
-wi "Ready for execution of Start-SystemSetup.ps1 to complete local configuration."
-wi "Please run the following command to complete the setup or press Enter/Y at prompt."
-wi " "
-wi "& '$pwsh7Exe' -ExecutionPolicy Bypass -NoProfile -NoLogo -NonInteractive -Command '$PSScriptRoot\Start-SystemSetup.ps1'"
-wi " "
-wi " "
-wi "Start-SystemBootstrap Completed"
-
-if ($null -eq $env:SYSTEM_AUTO_RUN_SETUP -or -not $trueValues.ContainsKey($($env:SYSTEM_AUTO_RUN_SETUP).ToUpper())) {
-    $runNextStep = Read-Host -Prompt "Would you like to execute the system setup? (Y/n)"
+            Write-Verbose "Checking module $moduleName"
+            # Module names come from the fixed allowlist above, not configuration.
+            $installCommand = @"
+if (`$null -eq (Get-Module -Name '$moduleName' -All -ListAvailable)) {
+    Install-Module $moduleName -Scope CurrentUser -Force
 } else {
-    if ($trueValues.ContainsKey($($env:SYSTEM_AUTO_RUN_SETUP).ToUpper())) {
-        $runNextStep = 'Y'
-    } else {
-        $runNextStep = 'N'
+    Write-Host 'Module $moduleName is installed.'
+}
+"@
+            $installCommands += $installCommand
+            Invoke-CheckedCommand $pwsh7Exe @(
+                '-ExecutionPolicy', 'Bypass', '-NoProfile', '-NoLogo', '-NonInteractive',
+                '-Command', "`$ErrorActionPreference = 'Stop'; & { $installCommand }"
+            )
+        }
+        New-StepResult -Message 'Required modules installed' -Details @($expectedPowerShellModules, $installCommands)
+    }
+
+    $steps += New-BootstrapStep 'run_setup' 'Run opted-in system setup' {
+        $runSetup = $configuration.Flags.SYSTEM_AUTO_RUN_SETUP
+        if ([string]::IsNullOrWhiteSpace($env:SYSTEM_AUTO_RUN_SETUP) -and -not $NonInteractive) {
+            $answer = Read-Host -Prompt 'Would you like to execute the system setup? (Y/n)'
+            $runSetup = $answer -eq '' -or (Test-ValueIsTrue $answer)
+        }
+        if (-not $runSetup) {
+            return (New-StepResult -Status Skipped -Message 'System setup not requested')
+        }
+        $pwsh7Exe = (Get-Command pwsh.exe -ErrorAction Stop).Path
+        # The child owns the next phase's lock; dispose this handle before dispatch.
+        $applyLock.Dispose()
+        $applyLock = $null
+        $arguments = @('-ExecutionPolicy', 'Bypass', '-NoProfile', '-NoLogo', '-File', "$PSScriptRoot\Start-SystemSetup.ps1",
+            '-ConfigurationPath', $configuration.ConfigurationPath, '-ScriptsRoot', $configuration.Root)
+        if ($NonInteractive) {
+            $arguments = @('-NonInteractive') + $arguments + @('-NonInteractive')
+        }
+        if ($VerbosePreference -eq 'Continue') {
+            $arguments += '-Verbose'
+        }
+        Invoke-CheckedCommand $pwsh7Exe $arguments -ShowOutput
+        New-StepResult -Message 'System setup child completed successfully'
+    }
+    $stepsOutcome = Start-StepExecution -Steps $steps -LogDirectory $logDirectory -Phase 'Bootstrap | package managers'
+} catch {
+    Write-Error $_ -ErrorAction Continue
+    exit 1
+} finally {
+    if ($applyLock) {
+        $applyLock.Dispose()
     }
 }
-
-if ($runNextStep -eq "" -or $runNextStep -eq "Y" -or $runNextStep -eq "y") {
-    & $pwsh7Exe -ExecutionPolicy Bypass -NoProfile -NoLogo -NonInteractive -Command "$PSScriptRoot\Start-SystemSetup.ps1"
-}
+Write-Host "Run logs: $logDirectory"
+exit $stepsOutcome.ExitCode

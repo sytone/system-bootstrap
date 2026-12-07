@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Read-only `-Preflight` reports, normalized configuration/path validation,
+  noninteractive entry points, typed step/run JSON and deterministic exit codes.
+- Pinned-commit/local-digest immutable bundle cache, atomic staging, per-run logs,
+  apply locking, mocked Pester regression tests and dual PowerShell parser CI.
+- Repeatable Windows Sandbox smoke tests of both local checkouts, with a synthetic
+  configuration, read-only source staging, multiple actual apply passes, inventory
+  and profile/link assertions, JSON results, transcripts and an HTML report.
+- Optional `SystemSetup.WinGetSource` selects one source consistently for package
+  inventory and exact installs; omitted settings retain all-sources behavior.
+
+### Fixed
+
+- Unchecked installer/DSC/module/hook native exit codes, positional success results,
+  blocked-step failure inflation and missing downloader final-step logs.
+- FALSE/1 Boolean parsing, exact Scoop bucket membership (`extras`), duplicate
+  package installs, stale inventories and unattended setup prompts.
+- Profile overwrites/hardcoded roots, unverified junction migration, destructive
+  Terminal/tools replacement and unobserved help/elevation cleanup.
+- Clean-machine bootstrap ordering: install Git before Scoop's first self-update,
+  then refresh status before applying managed Git upgrades.
+- Complete native stderr capture and original exit codes on Windows PowerShell
+  5.1 as well as PowerShell 7, without treating exit-zero diagnostics as failures.
+- Fresh Scoop settings explicitly apply the desired Boolean when the exact
+  requested key is unset; ambiguous or invalid responses still fail closed.
+
+### Changed
+
+- Version 1.3.0; profiles use atomic managed-block updates with backups.
+- Managed-only Scoop upgrades by default; upgrade-all, legacy migration, Terminal
+  replacement, customization, help updates and elevation cache require opt-in.
+- No implicit Machine-scope environment migration or wildcard package cleanup.
+- WinGet installs exact missing IDs silently. Desktop shortcuts run local pinned
+  launchers. See README for supported flags, phase locking and preflight limitations.
+- Consistent four-space PowerShell formatting, focused help and safety comments,
+  colored ordinal progress, elapsed times and concise phase summaries. Verbose
+  diagnostics remain opt-in; preflight stdout remains machine-readable JSON.
+
 ## [1.2.0] - 2026-03-12
 
 ### Fixed

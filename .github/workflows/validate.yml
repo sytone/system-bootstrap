@@ -1,0 +1,21 @@
+name: Validate PowerShell
+on: [push, pull_request]
+jobs:
+  validate:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Parse (PowerShell 7)
+        shell: pwsh
+        run: ./tests/Test-Parse.ps1
+      - name: Parse (Windows PowerShell 5.1)
+        shell: powershell
+        run: ./tests/Test-Parse.ps1
+      - name: Mocked reliability tests
+        shell: pwsh
+        run: |
+          # Runner dependency only, never system provisioning.
+          Install-Module Pester -RequiredVersion 5.4.0 -Scope CurrentUser -Force -SkipPublisherCheck
+          Import-Module Pester -RequiredVersion 5.4.0
+          $result = Invoke-Pester -Path ./tests/Reliability.Tests.ps1 -Output Detailed -PassThru
+          if ($result.FailedCount -or $result.Result -ne 'Passed') { exit 1 }

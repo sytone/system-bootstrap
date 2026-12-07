@@ -1,5 +1,126 @@
 # system-bootstrap
 
+## Running bootstrap
+
+Run from a local checkout or select a remote revision:
+
+```powershell
+# Read-only configuration/prerequisite report. No downloads, logs, locks or writes.
+pwsh -NoProfile -File .\Get-BootstrapAndRun.ps1 -Preflight `
+    -ConfigurationPath C:\Config\systemconfiguration.json -ScriptsRoot C:\Scripts
+
+# Apply system configuration using a pinned revision.
+pwsh -NoProfile -File .\Get-BootstrapAndRun.ps1 -NonInteractive `
+    -BootstrapCommit <full-40-character-commit-SHA> -SkipDesktopShortcut `
+    -ConfigurationPath C:\Config\systemconfiguration.json -ScriptsRoot C:\Scripts
+```
+
+### Public parameters
+
+| Entry point | Parameters |
+| --- | --- |
+| `Get-BootstrapAndRun.ps1` (5.1 or 7) | `-BootstrapCommit` (alias `-Revision`, full SHA only), `-LocalSource`, `-ConfigurationPath`, `-ScriptsRoot`, `-NonInteractive`, `-Preflight` (alias `-Plan`), `-SkipDesktopShortcut` |
+| `Start-SystemBootstrap.ps1` (Windows PowerShell Desktop) | `-ConfigurationPath`, `-ScriptsRoot`, `-NonInteractive`, `-Preflight` |
+| `Start-SystemSetup.ps1` (7+) | `-DomainOverride`, `-ConfigurationPath`, `-ScriptsRoot`, `-NonInteractive`, `-Preflight`, `-UpgradeAll`, `-MigrateLegacyPaths`, `-ReplaceTerminalSettings`, `-JobTimeoutSeconds` (1–3600, default 120) |
+
+The launcher runs the installer stage in `powershell.exe`, then optionally setup in
+`pwsh.exe`. With no revision, it resolves `main` **once** and fetches all bundle files
+at that SHA. It never falls back to mutable-main files or an older cache on failure.
+Libraries with import-time actions are rejected before evaluation. A remote revision
+must contain all required bundle files and libraries; incomplete revisions are rejected.
+Use `-LocalSource` to apply files from a local checkout.
+`-LocalSource` and `-BootstrapCommit` are mutually exclusive. Local mode is an
+**apply**, not a test mode; `SYSTEM_LOCAL_TEST=TRUE` selects the saved launcher's folder.
+Preflight requires a complete local checkout; an `iex`-only invocation cannot
+preflight without local libraries. The launcher preflight covers configuration;
+use the phase-specific scripts' `-Preflight` for bootstrap/setup prerequisites.
+
+An existing valid JSON configuration is required **before any writes**, even for a
+new Git clone; provide a configuration outside a not-yet-cloned root. Paths must be
+absolute file-system paths; `$env:NAME` references are expanded without evaluating
+PowerShell. A non-Git root must already contain `powershell\defaultprofile.ps1`;
+an existing Git-enabled root must be a repository. Booleans use one parser: TRUE/FALSE, YES/NO, Y/N, 1/0 (case-insensitive,
+trimmed). Invalid values are errors; `"FALSE"` is never truthy.
+
+### Configuration and setup defaults
+
+- Existing environment-variable invocations and `SystemSetup` JSON names remain
+  supported. Setup reads that JSON directly; it does not import logging/UI/settings
+  modules just to validate it. Bootstrap installs the modules required by the shell profiles.
+- Profiles retain unrelated content. Only a marked managed loader block is updated
+  (using the configured root); the exact old bootstrap loader line is replaced to
+  avoid duplicate profile execution. Changes are atomic with sibling backups.
+- No automatic directory or Machine-scope environment migration. Opt-in
+  `MigrateLegacyPaths` supports only verified sibling `scriptsrepo -> Scripts`
+  promotion and a verified compatibility junction, with rollback on failure.
+  Custom roots are never migrated. Canonical paths are updated in the **process**
+  only; review/persist User/Machine environment paths separately if desired.
+- Scoop/WinGet default, machine and domain package lists are deduplicated. Scoop
+  installs refresh inventory and upgrade only managed apps. `UpgradeAll=true` or
+  `-UpgradeAll` explicitly opts into upgrading **all Scoop apps**. No wildcard cleanup.
+  WinGet uses exact IDs, a JSON export inventory and silent/noninteractive installs;
+  already installed IDs are skipped, not repeatedly installed or globally upgraded.
+- Buckets use exact membership (`extras`, not `extra`). Scoop configuration
+  supports Boolean values; arbitrary command arguments are not package IDs.
+- Existing tools directories are never recursively removed. A mismatched tools link
+  is an error requiring manual review. Terminal replacement needs
+  `ReplaceTerminalSettings=true`/`-ReplaceTerminalSettings`; originals are moved to
+  sibling backups, and failures restore them instead of deleting settings.
+- `RunCustomization`, `UpdateHelp`, and `EnableElevationCache` default to false.
+  Opted-in hooks run checked, no-profile children; hooks must propagate their own
+  native failures with a nonzero exit. Help jobs are bounded, observed and removed.
+  Elevation caching is scoped to administrative actions and disabled in `finally`.
+- `-NonInteractive` never calls `Read-Host`. Automatic setup requires
+  `SYSTEM_AUTO_RUN_SETUP=TRUE`; an absent value skips it unattended, an explicit
+  FALSE skips it even interactively. Administrative unattended actions require
+  an elevated shell. Scoop must first be installed
+  unelevated if DSC/admin actions require a subsequently elevated run.
+
+### Console output and verbosity
+
+Apply phases show a clear heading, progress with `[step/total]`, and one concise
+colored `SUCCEEDED`, `SKIPPED`, `FAILED` or `BLOCKED` line per action with elapsed
+seconds. Each phase finishes with counts and total elapsed time, followed by its
+run-log location. Child phases relay their output while running; they are not
+hidden behind a silent parent command.
+
+Use the common `-Verbose` parameter on any entry point, or set
+`SYSTEM_LOGGING_LEVEL=VERBOSE`, to see captured command output, full diagnostics
+and structured details. `-Verbose` is forwarded to bootstrap/setup child phases.
+Default output keeps multi-line diagnostics in the JSON logs and displays only a
+short first-line outcome. Fatal validation errors use PowerShell's error stream.
+
+Console text uses ASCII and the host/information stream, not the success/data
+stream. JSON results and logs contain typed step and phase records. Successful `-Preflight`/`-Plan`
+prints **only JSON**, even with `-Verbose` or the legacy verbose environment flag;
+no phase headings, progress or summary text is emitted.
+
+### Results, cache and limits
+
+Exit codes are `0` success/skipped, `1` execution failure, `2` invalid configuration,
+failed preflight/acquisition/lock. Native installer failures retain their original
+code in structured step JSON. Later steps are **Blocked**, not counted as additional
+failed steps. Each phase writes all final step records and `summary.json` under
+`%TEMP%\system-bootstrap\runs\<unique-run-id>`.
+The launcher and bootstrap also record their final child dispatch step; child
+failure codes are retained in those records and produce aggregate exit code 1.
+
+Complete bundles are staged and atomically published under
+`%TEMP%\system-bootstrap\versions\<commit-or-local-content-digest>`, with per-file
+SHA-256 integrity checks. Corrupt caches fail closed; remove/review them explicitly.
+A per-user file lock prevents simultaneous mutations by these entry points; each
+phase releases its lock before launching the next separately locked phase (another
+run may start between phases). Logs and caches are retained; no automatic pruning.
+Desktop shortcuts invoke a local cached launcher at a **pinned revision**, not
+`iwr main | iex`. Re-run the checkout launcher without a pin to request an update.
+
+`-Preflight`/`-Plan` reports configuration and local prerequisites without applying
+changes. Package inventory and remote availability are checked during apply.
+Preflight does not simulate DSC, registry changes, Windows features or customization
+hooks; review those actions before applying them. Revision pinning covers this
+repository's bundle. Third-party installers fetch their dependencies from upstream
+sources during apply.
+
 The following environment variables need to be set to provide the path to the configuration used in bootstrap and your scripts root. Example commands are below.
 
 ```PowerShell
@@ -31,7 +152,8 @@ iwr https://raw.githubusercontent.com/sytone/system-bootstrap/main/Get-Bootstrap
 
 ## Configuration
 
-The configuration for this uses the PowerShell module SimpleSettings. Data is stored as a json file and there is an example in this repo to look at.
+The configuration retains the SimpleSettings-compatible `SystemSetup` JSON schema.
+There is an example in this repo. Use the SimpleSettings module or a JSON editor to edit it.
 
 ### Configuring Scoop Config
 
@@ -45,13 +167,43 @@ Set-SimpleSetting -Section 'SystemSetup' -Name 'ScoopConfiguration' -DefaultValu
 }
 ```
 
+### Selecting a WinGet source
+
+By default, managed WinGet inventory and installs keep WinGet's all-sources
+behavior. To explicitly select an existing source for deterministic execution,
+set the optional `SystemSetup.WinGetSource` in your configuration:
+
+```json
+{
+  "SystemSetup": {
+    "WinGetSource": "winget",
+    "DefaultWinGetApps": ["7zip.7zip"]
+  }
+}
+```
+
+When supplied, the value must be a nonempty string. The same `--source` value is
+used for inventory export, exact installs, and post-install verification.
+Preflight reports `WinGetSource` (`null` when omitted); source availability is
+checked by WinGet during execution. This does not add/remove sources, alter Store
+behavior globally, or bypass certificate/security checks.
+
 ## Environment Variables
+
+### SIMPLESETTINGS_CONFIG_FILE
+
+Path to the existing `SystemSetup` JSON configuration file. The
+`-ConfigurationPath` parameter overrides this environment variable.
+
+```powershell
+$env:SIMPLESETTINGS_CONFIG_FILE = 'C:\Config\systemconfiguration.json'
+```
 
 ### SYSTEM_SCRIPTS_ROOT
 
 Specifies the root directory for system scripts. If this is via OneDrive then it is the local path to your scripts directory. If scripts are coming from GIT then this is a local path the repo is cloned to.
 
-Default: `$($env:USERPROFILE)\Scripts`
+Default: `$($env:USERPROFILE)\Scripts`, using the Windows-provided user profile directory.
 
 Examples:
 
@@ -71,11 +223,13 @@ $env:SYSTEM_SCRIPTS_ROOT = "$($env:USERPROFILE)\Scripts"
 
 ### SYSTEM_LOGGING_LEVEL
 
-Specifies the logging level, set to VERBOSE to see more information.
+Set to `VERBOSE` to see captured command diagnostics and details on the verbose
+stream, including child phases. Alternatively use the common `-Verbose` parameter.
+Default output is concise phase/step status; JSON logs retain full details either way.
 
 Default: `INFO`
 
-### Auto Run Start-SystemSetup
+### SYSTEM_AUTO_RUN_SETUP
 
 To automatically run the setup without prompt set `$env:SYSTEM_AUTO_RUN_SETUP` to `'TRUE'` or `'Y'`
 
@@ -84,7 +238,7 @@ To automatically run the setup without prompt set `$env:SYSTEM_AUTO_RUN_SETUP` t
 $env:SYSTEM_AUTO_RUN_SETUP = "TRUE"
 ```
 
-### Skip the WinGet DSC
+### SYSTEM_SKIP_WINGET_DSC
 
 To skip the WinGet DSC running on bootstrap `$env:SYSTEM_SKIP_WINGET_DSC` to `'TRUE'` or `'Y'`
 
@@ -93,9 +247,11 @@ To skip the WinGet DSC running on bootstrap `$env:SYSTEM_SKIP_WINGET_DSC` to `'T
 $env:SYSTEM_SKIP_WINGET_DSC = "TRUE"
 ```
 
-### Desktop Shortcut
+### SYSTEM_SKIP_DESKTOP_SHORTCUT_CREATION
 
-By default a desktop shortcut is created so you can run this process again to update your system. A shortcut is created on the desktop the pulls the latest version and runs the bootstrap process again. The process is idempotent so safe to run as many times as you want. To disable the creation of the shortcut set an environment variable called `SYSTEM_SKIP_DESKTOP_SHORTCUT_CREATION`
+By default a desktop shortcut invokes the local versioned launcher at the acquired
+commit. To disable it, use `-SkipDesktopShortcut` or set
+`SYSTEM_SKIP_DESKTOP_SHORTCUT_CREATION=TRUE` (FALSE permits creation).
 
 ```PowerShell
 [System.Environment]::SetEnvironmentVariable('SYSTEM_SKIP_DESKTOP_SHORTCUT_CREATION', "TRUE", [System.EnvironmentVariableTarget]::User)
@@ -127,54 +283,25 @@ If they do not exist the script creates them. CoreFunctions contains all your sc
 
 ## Testing Locally
 
-To run and test this locally you can just run the `$env:SYSTEM_LOCAL_TEST = "Y"; .\Get-BootstrapAndRun.ps1` command in powershell from the root of the repo, all paths are relative to the script location.
+These commands parse or run only pure/mocked paths. Use an **already installed**
+Pester 5.4.0; no dependency installs or provisioning are needed locally:
 
-# This script uses several environment variables to control its behavior and configuration. Below is a list of these environment variables along with their descriptions
+```powershell
+pwsh -NoProfile -File .\tests\Test-Parse.ps1
+powershell -NoProfile -File .\tests\Test-Parse.ps1
+Import-Module Pester -RequiredVersion 5.4.0
+$result = Invoke-Pester -Path .\tests\Reliability.Tests.ps1 -Output Detailed -PassThru
+if ($result.FailedCount -or $result.Result -ne 'Passed') { exit 1 }
+Import-Module PSScriptAnalyzer
+Invoke-ScriptAnalyzer -Path . -Recurse -Severity Error
+```
 
-# SYSTEM_SCRIPTS_ROOT
+CI runs both parsers and the mocked suite on Windows; its Pester dependency setup
+is confined to the CI runner. Never use `SYSTEM_LOCAL_TEST` as a safe test harness:
+it applies local payloads unless `-Preflight` is also specified.
 
-# Description: Specifies the root directory for system scripts
+For real clean-slate provisioning in an isolated guest, see the [Windows Sandbox test guide](tests/Sandbox/README.md):
 
-# Usage: Logged to provide information about the script's root directory
-
-# Example: C:\Scripts
-
-# SYSTEM_AUTO_RUN_SETUP
-
-# Description: Determines whether the setup script should run automatically after the bootstrap script completes
-
-# Usage: If set to a true value (Y, YES, TRUE, 1), the setup script will run automatically
-
-# Example: TRUE
-
-# SYSTEM_SKIP_WINGET_DSC
-
-# Description: Indicates whether to skip the Windows Package Manager (WinGet) Desired State Configuration (DSC) step
-
-# Usage: If set to a true value (Y, YES, TRUE, 1), the WinGet DSC step will be skipped
-
-# Example: YES
-
-# SIMPLESETTINGS_CONFIG_FILE
-
-# Description: Specifies the path to the SimpleSettings configuration file
-
-# Usage: Logged to provide information about the configuration file being used
-
-# Example: C:\Config\settings.json
-
-# USERPROFILE
-
-# Description: Represents the path to the user's profile directory
-
-# Usage: Logged to provide information about the user's profile directory
-
-# Example: C:\Users\Username
-
-# SYSTEM_LOGGING_LEVEL
-
-# Description: The level of logging used in the script execution
-
-# Usage: Logged to provide information about the user's profile directory
-
-# Example: C:\Users\Username
+```powershell
+pwsh -NoProfile -File .\tests\Sandbox\Start-SandboxTest.ps1 -ScriptsRoot C:\Scripts
+```

@@ -1,7 +1,14 @@
 {
   "SystemSetup": {
-    "localPSGallerySourcePath": "$env:USERPROFILE\\Scripts\\powershell\\LocalPSGallerySource",
-    "localPSGalleryRepoPath": "$env:USERPROFILE\\Scripts\\localpsgallery",
+    "UpgradeAll": false,
+    "MigrateLegacyPaths": false,
+    "ReplaceTerminalSettings": false,
+    "RunCustomization": false,
+    "UpdateHelp": false,
+    "EnableElevationCache": false,
+    "ToolsPath": "C:\\tools",
+    "localPSGallerySourcePath": "$env:SYSTEM_SCRIPTS_ROOT\\powershell\\LocalPSGallerySource",
+    "localPSGalleryRepoPath": "$env:SYSTEM_SCRIPTS_ROOT\\localpsgallery",
     "gitConfiguration": {
       "core.editor": "code --new-window --wait",
       "pull.rebase": "false",
@@ -49,7 +56,7 @@
         "RegistryItemValue": "00000001"
       }
     ],
-    "windowsTerminalSettingsPath": "$env:USERPROFILE\\Scripts\\WindowsTerminal",
+    "windowsTerminalSettingsPath": "$env:SYSTEM_SCRIPTS_ROOT\\WindowsTerminal",
     "DefaultScoopBuckets": [
       [
         "extras",
