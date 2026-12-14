@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- PowerShell module installs use registered repositories without requiring
+  `PSGallery` or changing repository trust policies.
+- Desktop shortcut refreshes no longer leave backup copies on the desktop.
 - Unchecked installer/DSC/module/hook native exit codes, positional success results,
   blocked-step failure inflation and missing downloader final-step logs.
 - FALSE/1 Boolean parsing, exact Scoop bucket membership (`extras`), duplicate
@@ -36,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Bumped version to `1.3.1` for repository selection and desktop shortcut fixes.
 - Version 1.3.0; profiles use atomic managed-block updates with backups.
 - Managed-only Scoop upgrades by default; upgrade-all, legacy migration, Terminal
   replacement, customization, help updates and elevation cache require opt-in.

@@ -47,6 +47,10 @@ trimmed). Invalid values are errors; `"FALSE"` is never truthy.
 - Existing environment-variable invocations and `SystemSetup` JSON names remain
   supported. Setup reads that JSON directly; it does not import logging/UI/settings
   modules just to validate it. Bootstrap installs the modules required by the shell profiles.
+- PowerShell module installs search the repositories registered in the installing
+  PowerShell session, without requiring `PSGallery` or changing repository trust
+  policies. Required modules must be available from those repositories if not
+  already installed; missing modules or repository access errors still fail the step.
 - Profiles retain unrelated content. Only a marked managed loader block is updated
   (using the configured root); the exact old bootstrap loader line is replaced to
   avoid duplicate profile execution. Changes are atomic with sibling backups.
@@ -115,6 +119,7 @@ phase releases its lock before launching the next separately locked phase (anoth
 run may start between phases). Logs and caches are retained; no automatic pruning.
 Desktop shortcuts invoke a local cached launcher at a **pinned revision**, not
 `iwr main | iex`. Re-run the checkout launcher without a pin to request an update.
+The desktop shortcut is updated in place without creating backup copies.
 
 `-Preflight`/`-Plan` reports configuration and local prerequisites without applying
 changes. Package inventory and remote availability are checked during apply.

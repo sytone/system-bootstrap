@@ -936,11 +936,34 @@ Describe 'Bootstrap reliability regressions' {
                 $applyLock.Dispose()
             }
         }
+        It 'installs WinGet modules from registered repositories without requiring PSGallery or changing trust' {
+            Mock Get-PackageProvider { [pscustomobject]@{Name = 'NuGet' } }
+            Mock Get-PSRepository { throw 'PSGallery is not registered' }
+            Mock Set-PSRepository { throw 'Repository trust must not change' }
+            Mock Get-Command { [pscustomobject]@{Path = 'mock-pwsh' } } -ParameterFilter { $Name -eq 'pwsh.exe' }
+            Mock Get-Module { $null } -ParameterFilter { $Name -in @('Microsoft.WinGet.Client', 'Microsoft.WinGet.Configuration') }
+            Mock Install-Module {}
+            Mock Invoke-CheckedCommand {
+                param($FilePath, $ArgumentList)
+                if ($ArgumentList[-1] -like '*Install-Module*') {
+                    & ([scriptblock]::Create($ArgumentList[-1]))
+                }
+            }
+            $result = Start-StepExecution @((Get-TestBootstrapStep check_winget))
+            $result.ExitCode | Should -Be 0
+            Should -Invoke Get-PSRepository -Times 0
+            Should -Invoke Set-PSRepository -Times 0
+            Should -Invoke Install-Module -Times 1 -Exactly -ParameterFilter {
+                $Name -eq 'Microsoft.WinGet.Client' -and -not $Repository
+            }
+            Should -Invoke Install-Module -Times 1 -Exactly -ParameterFilter {
+                $Name -eq 'Microsoft.WinGet.Configuration' -and -not $Repository
+            }
+        }
         It 'fails each WinGet child invocation instead of reporting success' -ForEach @(
             @{ Failure = 'Microsoft.WinGet.Client' }, @{ Failure = 'Microsoft.WinGet.Configuration' }, @{ Failure = 'Repair-WinGetPackageManager' }
         ) {
             Mock Get-PackageProvider { [pscustomobject]@{Name = 'NuGet' } }
-            Mock Get-PSRepository { [pscustomobject]@{InstallationPolicy = 'Trusted' } }
             Mock Get-Command { [pscustomobject]@{Path = 'mock-pwsh' } } -ParameterFilter { $Name -eq 'pwsh.exe' }
             Mock Invoke-CheckedCommand {
                 param($FilePath, $ArgumentList)
