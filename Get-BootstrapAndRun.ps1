@@ -211,9 +211,6 @@ try {
             New-StepResult -Status Skipped -Message 'Desktop shortcut skipped'
         } else {
             $linkPath = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Update System.lnk'
-            if (Test-Path -LiteralPath $linkPath) {
-                Copy-Item -LiteralPath $linkPath -Destination "$linkPath.bootstrap-backup-$([guid]::NewGuid().ToString('N'))" -ErrorAction Stop
-            }
             $shell = New-Object -ComObject WScript.Shell
             $link = $null
             try {

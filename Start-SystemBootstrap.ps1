@@ -317,10 +317,6 @@ try {
             Install-PackageProvider -Name NuGet -Force -Scope CurrentUser -Confirm:$false
         }
 
-        if ((Get-PSRepository -Name PSGallery).InstallationPolicy -ne 'Trusted') {
-            Set-PSRepository -Name "PSGallery" -InstallationPolicy Trusted
-        }
-
         $pwsh7Cmd = Get-Command 'pwsh.exe' -ErrorAction SilentlyContinue
         $pwsh7Exe = $pwsh7Cmd.Path
 
