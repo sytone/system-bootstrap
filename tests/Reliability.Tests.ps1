@@ -1115,12 +1115,12 @@ Describe 'Bootstrap reliability regressions' {
         Describe 'Real read-only entry-point preflight' {
             BeforeEach {
                 $script:preflightPath = $env:PATH
-                $bin = Join-Path $TestDrive 'bin'
-                $null = New-Item -ItemType Directory -Path $bin
+                $commandPath = Join-Path $TestDrive 'commands'
+                $null = New-Item -ItemType Directory -Path $commandPath
                 foreach ($name in @('scoop', 'winget', 'git')) {
-                    Set-Content -LiteralPath (Join-Path $bin "$name.cmd") -Value '@exit /b 99'
+                    Set-Content -LiteralPath (Join-Path $commandPath "$name.cmd") -Value '@exit /b 99'
                 }
-                $env:PATH = "$bin$([IO.Path]::PathSeparator)$env:PATH"
+                $env:PATH = "$commandPath$([IO.Path]::PathSeparator)$env:PATH"
             }
             AfterEach {
                 $env:PATH = $script:preflightPath
