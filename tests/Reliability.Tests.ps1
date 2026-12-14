@@ -205,6 +205,17 @@ Describe 'Bootstrap reliability regressions' {
             Should -Invoke New-BootstrapLogDirectory -Times 0
             Should -Invoke Enter-BootstrapLock -Times 0
         }
+        It 'rejects a missing Scoop prerequisite for setup and elevated bootstrap' {
+            Mock Get-Command { $null } -ParameterFilter { $Name -eq 'scoop' }
+            Mock Test-BootstrapAdministrator { $true }
+            $config = New-TestConfiguration
+            $bootstrap = Get-BootstrapPlan $config Bootstrap
+            $bootstrap.Ready | Should -BeFalse
+            $bootstrap.Errors | Should -Contain 'Install Scoop from an unelevated process first; the bootstrap does not override Scoop administrative-install safeguards.'
+            $setup = Get-BootstrapPlan $config Setup
+            $setup.Ready | Should -BeFalse
+            $setup.Errors | Should -Contain 'Missing prerequisite: scoop'
+        }
         It 'fails unattended administrative preflight rather than prompting' {
             Mock Test-BootstrapAdministrator { $false }
             $config = New-TestConfiguration @{ windowsFeatures = @('TestFeature') }
@@ -1102,6 +1113,18 @@ Describe 'Bootstrap reliability regressions' {
         }
 
         Describe 'Real read-only entry-point preflight' {
+            BeforeEach {
+                $script:preflightPath = $env:PATH
+                $bin = Join-Path $TestDrive 'bin'
+                $null = New-Item -ItemType Directory -Path $bin
+                foreach ($name in @('scoop', 'winget', 'git')) {
+                    Set-Content -LiteralPath (Join-Path $bin "$name.cmd") -Value '@exit /b 99'
+                }
+                $env:PATH = "$bin$([IO.Path]::PathSeparator)$env:PATH"
+            }
+            AfterEach {
+                $env:PATH = $script:preflightPath
+            }
             It 'preflights <Entry> with <Engine> without changing fixture files' -ForEach @(
                 @{Entry = 'Get-BootstrapAndRun.ps1'; Engine = 'pwsh.exe'; Flag = '-Plan' },
                 @{Entry = 'Get-BootstrapAndRun.ps1'; Engine = 'powershell.exe'; Flag = '-Preflight' },
@@ -1112,7 +1135,9 @@ Describe 'Bootstrap reliability regressions' {
                 $before = @(Get-ChildItem $TestDrive -Recurse -File | ForEach-Object { "$($_.FullName):$((Get-FileHash -LiteralPath $_.FullName).Hash)" })
                 $output = & $Engine -NoProfile -File (Join-Path $repo $Entry) $Flag -NonInteractive -ConfigurationPath $config.ConfigurationPath -ScriptsRoot $config.Root
                 $LASTEXITCODE | Should -Be 0 -Because ($output -join "`n")
-            ($output -join "`n" | ConvertFrom-Json).ReadOnly | Should -BeTrue
+                $plan = $output -join "`n" | ConvertFrom-Json
+                $plan.ReadOnly | Should -BeTrue
+                $plan.Ready | Should -BeTrue
                 $after = @(Get-ChildItem $TestDrive -Recurse -File | ForEach-Object { "$($_.FullName):$((Get-FileHash -LiteralPath $_.FullName).Hash)" })
             ($after -join "`n") | Should -Be ($before -join "`n")
             }
@@ -1131,7 +1156,9 @@ Describe 'Bootstrap reliability regressions' {
                     $text = $output -join "`n"
                     $text.TrimStart().StartsWith('{') | Should -BeTrue
                     $text | Should -Not -Match 'VERBOSE:|===|Summary:'
-                    ($text | ConvertFrom-Json).ReadOnly | Should -BeTrue
+                    $plan = $text | ConvertFrom-Json
+                    $plan.ReadOnly | Should -BeTrue
+                    $plan.Ready | Should -BeTrue
                 } finally {
                     $env:SYSTEM_LOGGING_LEVEL = $oldLevel
                 }
