@@ -1102,6 +1102,18 @@ Describe 'Bootstrap reliability regressions' {
         }
 
         Describe 'Real read-only entry-point preflight' {
+            BeforeEach {
+                $script:preflightPath = $env:PATH
+                $commandPath = Join-Path $TestDrive 'commands'
+                $null = New-Item -ItemType Directory -Path $commandPath
+                foreach ($name in @('scoop', 'winget', 'git')) {
+                    Set-Content -LiteralPath (Join-Path $commandPath "$name.cmd") -Value '@exit /b 99'
+                }
+                $env:PATH = "$commandPath$([IO.Path]::PathSeparator)$env:PATH"
+            }
+            AfterEach {
+                $env:PATH = $script:preflightPath
+            }
             It 'preflights <Entry> with <Engine> without changing fixture files' -ForEach @(
                 @{Entry = 'Get-BootstrapAndRun.ps1'; Engine = 'pwsh.exe'; Flag = '-Plan' },
                 @{Entry = 'Get-BootstrapAndRun.ps1'; Engine = 'powershell.exe'; Flag = '-Preflight' },
@@ -1112,7 +1124,9 @@ Describe 'Bootstrap reliability regressions' {
                 $before = @(Get-ChildItem $TestDrive -Recurse -File | ForEach-Object { "$($_.FullName):$((Get-FileHash -LiteralPath $_.FullName).Hash)" })
                 $output = & $Engine -NoProfile -File (Join-Path $repo $Entry) $Flag -NonInteractive -ConfigurationPath $config.ConfigurationPath -ScriptsRoot $config.Root
                 $LASTEXITCODE | Should -Be 0 -Because ($output -join "`n")
-            ($output -join "`n" | ConvertFrom-Json).ReadOnly | Should -BeTrue
+                $plan = $output -join "`n" | ConvertFrom-Json
+                $plan.ReadOnly | Should -BeTrue
+                $plan.Ready | Should -BeTrue
                 $after = @(Get-ChildItem $TestDrive -Recurse -File | ForEach-Object { "$($_.FullName):$((Get-FileHash -LiteralPath $_.FullName).Hash)" })
             ($after -join "`n") | Should -Be ($before -join "`n")
             }
@@ -1131,7 +1145,9 @@ Describe 'Bootstrap reliability regressions' {
                     $text = $output -join "`n"
                     $text.TrimStart().StartsWith('{') | Should -BeTrue
                     $text | Should -Not -Match 'VERBOSE:|===|Summary:'
-                    ($text | ConvertFrom-Json).ReadOnly | Should -BeTrue
+                    $plan = $text | ConvertFrom-Json
+                    $plan.ReadOnly | Should -BeTrue
+                    $plan.Ready | Should -BeTrue
                 } finally {
                     $env:SYSTEM_LOGGING_LEVEL = $oldLevel
                 }
